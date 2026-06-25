@@ -139,23 +139,32 @@ class Simulator:
                 # 2. Comunicazione (propaga anche known_agents transitivamente)
                 communicating_pairs = communicate_agents(self.agents)
 
-                # 3. Pianificazione mosse: ogni agente usa solo le posizioni
-                #    che conosce (visione diretta o comunicazione), con scadenza
-                _MAX_AGENT_INFO_AGE = 5
-                moves: Dict[int, Optional[Tuple[int, int]]] = {}
+                # 3. Pianificazione mosse (Fase 1: Dichiarazione)
                 for agent in self.agents:
-                    if agent.is_active:
-                        locally_known = {
-                            pos
-                            for pos, tick in agent.known_agents.values()
-                            if self._tick - tick <= _MAX_AGENT_INFO_AGE
-                        } - {agent.pos}
-                        moves[agent.id] = agent.decide_next_move(
-                            self.env, self.pathfinder, locally_known
-                        )
+                    agent.declare_intent(self.env, self.pathfinder)
 
-                # 4. Applica mosse (no-overlap: risolvi conflitti)
-                move_stats = self._apply_moves(moves)
+                # Raccogli statistiche richieste di movimento
+                move_requests = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
+
+                # 4. Validazione mosse (Fase 2: Negoziazione Sola-Lettura)
+                agents_dict = {a.id: a for a in self.agents}
+                for agent in self.agents:
+                    agent.validate_intent(agents_dict)
+
+                # Raccogli statistiche esecuzioni e conflitti
+                moves_executed = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
+                conflicts = move_requests - moves_executed
+
+                # 4b. Applica mosse (Fase 3: Esecuzione/Commit)
+                for agent in self.agents:
+                    if agent.is_active and agent.intended_move is not None:
+                        agent.move_to(*agent.intended_move)
+
+                move_stats = {
+                    "move_requests": move_requests,
+                    "moves_executed": moves_executed,
+                    "conflicts": conflicts,
+                }
 
                 # 5. Raccolta / consegna oggetti
                 for agent in self.agents:
@@ -256,22 +265,31 @@ class Simulator:
                 # 2. Comunicazione
                 communicating_pairs = communicate_agents(self.agents)
 
-                # 3. Pianificazione mosse
-                _MAX_AGENT_INFO_AGE = 5
-                moves: Dict[int, Optional[Tuple[int, int]]] = {}
+                # 3. Pianificazione mosse (Fase 1: Dichiarazione)
                 for agent in self.agents:
-                    if agent.is_active:
-                        locally_known = {
-                            pos
-                            for pos, tick in agent.known_agents.values()
-                            if self._tick - tick <= _MAX_AGENT_INFO_AGE
-                        } - {agent.pos}
-                        moves[agent.id] = agent.decide_next_move(
-                            self.env, self.pathfinder, locally_known
-                        )
+                    agent.declare_intent(self.env, self.pathfinder)
 
-                # 4. Applica mosse
-                move_stats = self._apply_moves(moves)
+                # Raccogli statistiche
+                move_requests = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
+
+                # 4. Validazione mosse (Fase 2: Negoziazione Sola-Lettura)
+                agents_dict = {a.id: a for a in self.agents}
+                for agent in self.agents:
+                    agent.validate_intent(agents_dict)
+
+                moves_executed = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
+                conflicts = move_requests - moves_executed
+
+                # 4b. Applica mosse (Fase 3: Esecuzione/Commit)
+                for agent in self.agents:
+                    if agent.is_active and agent.intended_move is not None:
+                        agent.move_to(*agent.intended_move)
+
+                move_stats = {
+                    "move_requests": move_requests,
+                    "moves_executed": moves_executed,
+                    "conflicts": conflicts,
+                }
 
                 # 5. Raccolta / consegna oggetti
                 for agent in self.agents:
@@ -315,69 +333,4 @@ class Simulator:
         finally:
             self.metrics.finalize(self.agents)
 
-    # ------------------------------------------------------------------
-    # Gestione collisioni
-    # ------------------------------------------------------------------
-
-    def _apply_moves(
-        self, moves: Dict[int, Optional[Tuple[int, int]]]
-    ) -> Dict[str, int]:
-        """
-        Applica le mosse evitando sovrapposizioni (progetto di gruppo).
-
-        Regole di risoluzione conflitti:
-        1. Un agente che non si muove (dest=None) occupa la sua cella corrente.
-        2. Un agente in movimento non può spostarsi in una cella occupata da
-           un agente stazionario.
-          3. Se due agenti vogliono spostarsi nella stessa cella, ha priorità
-              chi trasporta un oggetto; a parità vince l'ID minore.
-
-        Nota: all'avvio tutti gli agenti partono da [0,0], quindi la
-        sovrapposizione al tick 0 è inevitabile (consentita per progetto
-        individuale dalla specifica).
-        """
-        agents_by_id = {a.id: a for a in self.agents}
-
-        # Posizioni occupate da agenti fermi (dest=None)
-        stationary_pos: Set[Tuple[int, int]] = set()
-        for agent in self.agents:
-            if agent.is_active and moves.get(agent.id) is None:
-                stationary_pos.add(agent.pos)
-
-        # Mappa destinazione → lista di agent_id (solo agenti in movimento)
-        dest_map: Dict[Tuple[int, int], List[int]] = {}
-        for agent_id, dest in moves.items():
-            if dest is None:
-                continue
-            # Blocca se la destinazione è occupata da un agente fermo
-            if dest in stationary_pos and dest != agents_by_id[agent_id].pos:
-                continue
-            dest_map.setdefault(dest, []).append(agent_id)
-
-        # Risolvi conflitti tra agenti in movimento verso la stessa cella
-        allowed: Set[int] = set()
-        conflict_count = 0
-        for dest, agent_ids in dest_map.items():
-            if len(agent_ids) == 1:
-                allowed.add(agent_ids[0])
-            else:
-                conflict_count += len(agent_ids) - 1
-                # Priorità a chi trasporta; a parità, ID minore.
-                carrying_ids = [aid for aid in agent_ids if agents_by_id[aid].carrying_object]
-                if carrying_ids:
-                    allowed.add(min(carrying_ids))
-                else:
-                    allowed.add(min(agent_ids))
-
-        # Esegui le mosse consentite
-        for agent_id, dest in moves.items():
-            if dest is not None and agent_id in allowed:
-                agents_by_id[agent_id].move_to(*dest)
-
-        move_requests = sum(1 for a in self.agents if a.is_active and moves.get(a.id) is not None)
-        moves_executed = sum(1 for aid in allowed if moves.get(aid) is not None)
-        return {
-            "move_requests": move_requests,
-            "moves_executed": moves_executed,
-            "conflicts": conflict_count,
-        }
+    # (Gestione collisioni decentralizzata tramite declare_intent e validate_intent)

@@ -1,23 +1,38 @@
 """
 Algoritmi di pathfinding sulla griglia.
 
-BFS è sufficiente per griglia 25x25 con ostacoli statici.
-A* è disponibile per chi vuole ridurre il numero di nodi espansi.
+Le funzioni bfs() e astar() sono wrapper Python che delegano il calcolo
+pesante ai kernel Numba in numba_pathfinding.py, convertendo i parametri
+OOP (Grid, set) in array NumPy grezzi.
+
+La classe Pathfinder è una piccola facade che mantiene le maschere
+pre-computate per evitare riallocazioni.
 """
 
 from __future__ import annotations
 
-from collections import deque
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
+
+import numpy as np
 
 from src.environment.grid import Grid, CellType
-
-# Celle percorribili solo come destinazione finale (non come transito)
-_DOOR_CELLS = frozenset({CellType.ENTRANCE, CellType.EXIT})
+from src.pathfinding.numba_pathfinding import astar_numba, bfs_numba
 
 
 def manhattan(a: Tuple[int, int], b: Tuple[int, int]) -> int:
     return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+def _build_blocked_mask(
+    grid_size: int,
+    blocked: Optional[Set[Tuple[int, int]]],
+) -> np.ndarray:
+    """Costruisce una maschera booleana H×W dalle posizioni bloccate."""
+    mask = np.zeros((grid_size, grid_size), dtype=np.bool_)
+    if blocked:
+        for r, c in blocked:
+            mask[r, c] = True
+    return mask
 
 
 def bfs(
@@ -38,33 +53,24 @@ def bfs(
     blocked         : celle aggiuntive da considerare non percorribili
     allow_warehouse : se True usa delivery_neighbors (include celle WAREHOUSE)
     """
-    if start == goal:
-        return [start]
+    # Scegli la maschera di attraversamento
+    traversable_mask = grid.nonwall_mask if allow_warehouse else grid.walkable_mask
+    blocked_mask = _build_blocked_mask(grid.size, blocked)
+    filter_doors = not allow_warehouse
 
-    blocked = blocked or set()
-    neighbor_fn = grid.delivery_neighbors if allow_warehouse else grid.walkable_neighbors
+    path_arr = bfs_numba(
+        np.int32(start[0]), np.int32(start[1]),
+        np.int32(goal[0]), np.int32(goal[1]),
+        traversable_mask,
+        blocked_mask,
+        grid.door_mask,
+        filter_doors,
+    )
 
-    queue: deque[Tuple[int, int]] = deque([start])
-    came_from: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {start: None}
+    if path_arr.shape[0] == 0:
+        return None
 
-    while queue:
-        current = queue.popleft()
-        for nb in neighbor_fn(*current):
-            if nb in came_from:
-                continue
-            if nb in blocked and nb != goal:
-                continue
-            # Direzionalità: ingresso/uscita sono percorribili solo come
-            # destinazione finale, mai come celle di transito intermedio
-            # (solo in modalità normale, non dentro il magazzino).
-            if not allow_warehouse and grid.cell(*nb) in _DOOR_CELLS and nb != goal:
-                continue
-            came_from[nb] = current
-            if nb == goal:
-                return _reconstruct(came_from, start, goal)
-            queue.append(nb)
-
-    return None  # percorso non trovato
+    return [(int(path_arr[i, 0]), int(path_arr[i, 1])) for i in range(path_arr.shape[0])]
 
 
 def astar(
@@ -78,54 +84,23 @@ def astar(
     A* sulla griglia con euristica Manhattan.
     Restituisce il percorso [start, ..., goal] oppure None.
     """
-    import heapq
+    traversable_mask = grid.nonwall_mask if allow_warehouse else grid.walkable_mask
+    blocked_mask = _build_blocked_mask(grid.size, blocked)
+    filter_doors = not allow_warehouse
 
-    if start == goal:
-        return [start]
+    path_arr = astar_numba(
+        np.int32(start[0]), np.int32(start[1]),
+        np.int32(goal[0]), np.int32(goal[1]),
+        traversable_mask,
+        blocked_mask,
+        grid.door_mask,
+        filter_doors,
+    )
 
-    blocked = blocked or set()
-    neighbor_fn = grid.delivery_neighbors if allow_warehouse else grid.walkable_neighbors
+    if path_arr.shape[0] == 0:
+        return None
 
-    g_score: Dict[Tuple[int, int], int] = {start: 0}
-    came_from: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {start: None}
-    open_heap: list = [(manhattan(start, goal), 0, start)]
-
-    while open_heap:
-        _, g, current = heapq.heappop(open_heap)
-        if current == goal:
-            return _reconstruct(came_from, start, goal)
-        if g > g_score.get(current, float("inf")):
-            continue
-        for nb in neighbor_fn(*current):
-            if nb in blocked and nb != goal:
-                continue
-            # Direzionalità: ingresso/uscita sono percorribili solo come
-            # destinazione finale, mai come celle di transito intermedio
-            # (solo in modalità normale, non dentro il magazzino).
-            if not allow_warehouse and grid.cell(*nb) in _DOOR_CELLS and nb != goal:
-                continue
-            tentative_g = g_score[current] + 1
-            if tentative_g < g_score.get(nb, float("inf")):
-                g_score[nb] = tentative_g
-                came_from[nb] = current
-                f = tentative_g + manhattan(nb, goal)
-                heapq.heappush(open_heap, (f, tentative_g, nb))
-
-    return None
-
-
-def _reconstruct(
-    came_from: Dict[Tuple[int, int], Optional[Tuple[int, int]]],
-    start: Tuple[int, int],
-    goal: Tuple[int, int],
-) -> List[Tuple[int, int]]:
-    path = []
-    node: Optional[Tuple[int, int]] = goal
-    while node is not None:
-        path.append(node)
-        node = came_from[node]
-    path.reverse()
-    return path
+    return [(int(path_arr[i, 0]), int(path_arr[i, 1])) for i in range(path_arr.shape[0])]
 
 
 class Pathfinder:

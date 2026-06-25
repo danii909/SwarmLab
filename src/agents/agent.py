@@ -100,6 +100,9 @@ class Agent:
         self._delivery_target: Optional[Tuple[int, int]] = None
         # Porta di uscita del magazzino corrente (impostata quando si entra)
         self._exit_target: Optional[Tuple[int, int]] = None
+        
+        # Intento di movimento per il tick corrente (Fase 1: Dichiarazione)
+        self.intended_move: Optional[Tuple[int, int]] = None
 
     # ------------------------------------------------------------------
     # Posizione
@@ -268,48 +271,87 @@ class Agent:
     # Decisione (delegata alla strategia)
     # ------------------------------------------------------------------
 
-    def decide_next_move(
+    def declare_intent(
         self,
         env: "Environment",
         pathfinder: "Pathfinder",
-        occupied: Set[Tuple[int, int]],
-    ) -> Optional[Tuple[int, int]]:
+    ) -> None:
         """
-        Restituisce la prossima cella (row, col) verso cui muoversi,
-        oppure None se l'agente è fermo.
+        Fase 1 (Dichiarazione): L'agente calcola la sua mossa ideale ignorando gli 
+        altri agenti (eccetto celle non calpestabili).
+        Salva l'intento in `self.intended_move`. NESSUNA mutazione di stato altrui.
         """
         if not self.is_active:
-            return None
+            self.intended_move = None
+            return
 
-        # Fase interna al magazzino: gestita direttamente, non dalla strategia
+        # Fase interna al magazzino: gestita direttamente
         if self.state == AgentState.DELIVERING:
             target = env.nearest_warehouse_interior(self.row, self.col)
             if target:
                 step = pathfinder.next_step(
-                    self.pos, target, occupied - {self.pos}, allow_warehouse=True
+                    self.pos, target, set(), allow_warehouse=True
                 )
-                if step:
-                    return step
-            return None
+                self.intended_move = step
+            else:
+                self.intended_move = None
+            return
 
         if self.state == AgentState.EXITING_WAREHOUSE:
             if self._exit_target:
-                # Blocca le celle ENTRANCE: l'agente deve uscire dalla porta rossa,
-                # non riattraversare quella verde.
+                # Blocca le celle ENTRANCE: l'agente deve uscire dalla porta rossa
                 entrance_cells = {wh.entrance for wh in env.warehouses}
-                blocked = (occupied | entrance_cells) - {self.pos}
+                blocked = entrance_cells - {self.pos}
                 step = pathfinder.next_step(
                     self.pos, self._exit_target, blocked, allow_warehouse=True
                 )
-                if step:
-                    return step
-            return None
+                self.intended_move = step
+            else:
+                self.intended_move = None
+            return
 
-        # Esplorazione: aggiunge le celle ENTRANCE/EXIT al set delle posizioni
-        # occupate così nessuna strategia ci camminerà sopra per errore
-        # (es. random_walk filtra già `occupied` dai vicini).
+        # Esplorazione: evita porte (entrance/exit) come transito
         door_cells = {wh.entrance for wh in env.warehouses} | {wh.exit for wh in env.warehouses}
-        return self.strategy.next_move(self, env, pathfinder, occupied | door_cells)
+        self.intended_move = self.strategy.next_move(self, env, pathfinder, door_cells)
+
+    def validate_intent(self, known_agents: Dict[int, "Agent"]) -> None:
+        """
+        Fase 2 (Validazione Sola-Lettura): L'agente esamina gli altri agenti 
+        per decidere se auto-annullare la propria mossa (settando a None).
+        
+        Regole:
+        1. Swap: se io vado da lui e lui viene da me, è sicuro.
+        2. Conflitto target vuoto: priorità a chi trasporta, poi a chi ha ID minore.
+        3. Ostacolo stazionario: se il bersaglio è fermo, mi fermo anch'io.
+        """
+        if not self.is_active or self.intended_move is None:
+            return
+
+        dest = self.intended_move
+
+        for other_id, other in known_agents.items():
+            if not other.is_active or other.id == self.id:
+                continue
+
+            # 1. Ostacolo Stazionario: L'altro agente è fermo sulla mia destinazione
+            if other.pos == dest and other.intended_move is None:
+                self.intended_move = None
+                return
+
+            # 2. Lo Swap (Consentito): Se io vado verso di lui, e lui viene verso di me
+            if other.pos == dest and other.intended_move == self.pos:
+                continue
+
+            # 3. Conflitto su Target Vuoto: Entrambi puntiamo alla stessa cella
+            if other.intended_move == dest:
+                # Priorità: 1) chi trasporta un pacco, 2) ID minore
+                self_priority = (1 if self.carrying_object else 0, -self.id)
+                other_priority = (1 if other.carrying_object else 0, -other.id)
+
+                # Se l'altro ha priorità strettamente maggiore, IO cedo il passo
+                if other_priority > self_priority:
+                    self.intended_move = None
+                    return
 
     # ------------------------------------------------------------------
     # Rappresentazione
