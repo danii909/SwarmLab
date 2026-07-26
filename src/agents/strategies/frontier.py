@@ -51,9 +51,10 @@ class FrontierStrategy(ExplorationStrategy):
             return free[0] if free else (neighbors[0] if neighbors else None)
 
         # Vai al target non visitato più vicino
+        best_targets = sorted(targets, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))[:20]
         best = min(
-            targets,
-            key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col),
+            best_targets,
+            key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col) + ((p[0] * 73 + p[1] * 199 + getattr(agent, 'random_offset', 0)) % 100000) * 0.00001,
         )
         step = pathfinder.next_step(agent.pos, best, occupied - {agent.pos})
         return step

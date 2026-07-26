@@ -31,7 +31,7 @@ class SectorStrategy(ExplorationStrategy):
     def __init__(self, num_agents: int = 5) -> None:
         super().__init__()
         self._num_agents = num_agents
-        self._sector_cells: List[Tuple[int, int]] = []
+        self._sector_cells: Set[Tuple[int, int]] = set()
         self._target_index: int = 0
 
     def next_move(
@@ -57,15 +57,17 @@ class SectorStrategy(ExplorationStrategy):
         
         if sector_targets:
             # Prioritizza il proprio settore
+            best_sector = sorted(sector_targets, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))[:20]
             best = min(
-                sector_targets,
-                key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col),
+                best_sector,
+                key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col) + ((p[0] * 73 + p[1] * 199 + getattr(agent, 'random_offset', 0)) % 100000) * 0.00001,
             )
         elif targets:
             # Settore esaurito: esplora il resto della griglia
+            best_targets = sorted(targets, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))[:20]
             best = min(
-                targets,
-                key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col),
+                best_targets,
+                key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col) + ((p[0] * 73 + p[1] * 199 + getattr(agent, 'random_offset', 0)) % 100000) * 0.00001,
             )
         else:
             # Tutto visitato
@@ -92,4 +94,4 @@ class SectorStrategy(ExplorationStrategy):
             for c in range(size):
                 if env.grid.cell(r, c) == CellType.EMPTY:
                     cells.append((r, c))
-        return cells
+        return set(cells)

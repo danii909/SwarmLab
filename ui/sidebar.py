@@ -9,9 +9,15 @@ def render_global_sidebar():
 
         st.subheader("📁 Istanza")
         map_dir = Path("docs") / "Mappa"
-        instances_found = sorted(
-            str(p) for p in map_dir.glob("*.json")
-        )
+        research_dir = Path("Research") / "instances"
+        
+        # Carica istanze da entrambe le cartelle (escludendo manifest)
+        instances_found = []
+        if map_dir.exists():
+            instances_found.extend(sorted(str(p) for p in map_dir.glob("*.json") if p.name != "manifest.json"))
+        if research_dir.exists():
+            instances_found.extend(sorted(str(p) for p in research_dir.glob("*.json") if p.name != "manifest.json"))
+            
         if not instances_found:
             instances_found = [str(map_dir / "A.json"), str(map_dir / "B.json")]
 

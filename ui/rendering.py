@@ -247,6 +247,8 @@ def render_frame(tick: int, agents, env, show_fog: bool = True, agent_icon_img=N
         agent_icon_scaled = pygame.transform.smoothscale(agent_icon_img, (icon_size, icon_size))
 
     for i, agent in enumerate(agents):
+        if getattr(agent.state, "name", "") == "UNSPAWNED":
+            continue
         color = AGENT_RGB_PALETTE[i % len(AGENT_RGB_PALETTE)] if agent.is_active else (85, 85, 85)
         label_color = agent_label_rgb(color)
         cx = agent.col * px + half
@@ -444,6 +446,8 @@ def render_matplotlib_frame(tick: int, agents, env, show_fog: bool = True) -> "p
     
     # Disegna agenti
     for i, agent in enumerate(agents):
+        if getattr(agent.state, "name", "") == "UNSPAWNED":
+            continue
         color = agent_colors_hex[i % len(agent_colors_hex)]
         
         # Cerchio agente

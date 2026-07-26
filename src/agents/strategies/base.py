@@ -62,7 +62,7 @@ class ExplorationStrategy(ABC):
         delegando alla logica di esplorazione specifica.
         """
         if agent.carrying_object:
-            target = self._select_delivery_entrance(agent, env)
+            target = self._select_delivery_entrance(agent, env, pathfinder)
             if target:
                 step = pathfinder.next_step(agent.pos, target, occupied - {agent.pos})
                 if step:
@@ -89,6 +89,7 @@ class ExplorationStrategy(ABC):
         self,
         agent: "Agent",
         env: "Environment",
+        pathfinder: "Pathfinder",
     ) -> Optional[Tuple[int, int]]:
         """
         Sceglie l'ingresso di consegna con costo dinamico (distanza + congestione).
@@ -108,7 +109,7 @@ class ExplorationStrategy(ABC):
             if entry[2] >= tick
         }
 
-        costs = {ent: self._delivery_cost(agent, ent, tick) for ent in entrances}
+        costs = {ent: self._delivery_cost(agent, ent, tick, pathfinder) for ent in entrances}
         best = min(costs, key=costs.get)
         best_cost = costs[best]
 
@@ -140,10 +141,12 @@ class ExplorationStrategy(ABC):
         agent: "Agent",
         entrance: Tuple[int, int],
         tick: int,
+        pathfinder: "Pathfinder",
     ) -> float:
-        """Costo consegna per un ingresso: distanza + coda locale + intenzioni note."""
+        """Costo consegna per un ingresso: distanza reale (A*) + coda locale + intenzioni note."""
         er, ec = entrance
-        distance = abs(er - agent.row) + abs(ec - agent.col)
+        path = pathfinder.find_path(agent.pos, entrance, blocked=None, allow_warehouse=True)
+        distance = len(path) - 1 if path is not None else 999999
 
         queue_radius = 2
         local_queue = sum(

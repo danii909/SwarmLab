@@ -1,0 +1,16 @@
+{
+    "name": "BatchRun Config (10 Agents)",
+    "num_agents": 10,
+    "agents": [
+        {"agent_id": 0, "strategy_id": 0, "radius": 6, "comm_radius": 4},
+        {"agent_id": 1, "strategy_id": 3, "radius": 6, "comm_radius": 4},
+        {"agent_id": 2, "strategy_id": 1, "radius": 6, "comm_radius": 4},
+        {"agent_id": 3, "strategy_id": 2, "radius": 6, "comm_radius": 4},
+        {"agent_id": 4, "strategy_id": 0, "radius": 6, "comm_radius": 4},
+        {"agent_id": 5, "strategy_id": 0, "radius": 6, "comm_radius": 4},
+        {"agent_id": 6, "strategy_id": 3, "radius": 6, "comm_radius": 4},
+        {"agent_id": 7, "strategy_id": 1, "radius": 6, "comm_radius": 4},
+        {"agent_id": 8, "strategy_id": 2, "radius": 6, "comm_radius": 4},
+        {"agent_id": 9, "strategy_id": 0, "radius": 6, "comm_radius": 4}
+    ]
+}

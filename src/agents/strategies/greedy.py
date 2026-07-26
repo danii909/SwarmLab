@@ -1,6 +1,8 @@
-﻿from src.agents.strategies.base import ExplorationStrategy
+from src.agents.strategies.base import ExplorationStrategy
 from src.environment.grid import CellType
 import random
+import numpy as np
+from numba import njit
 from typing import Optional, Set, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -9,11 +11,27 @@ if TYPE_CHECKING:
     from src.pathfinding.pathfinder import Pathfinder
 
 
+@njit(cache=True)
+def compute_info_gain_numba(tr: int, tc: int, radius: int, seen_grid: np.ndarray) -> int:
+    gain = 0
+    size = seen_grid.shape[0]
+    for dr in range(-radius, radius + 1):
+        for dc in range(-radius, radius + 1):
+            if abs(dr) + abs(dc) > radius:
+                continue
+            nr, nc = tr + dr, tc + dc
+            if 0 <= nr < size and 0 <= nc < size:
+                if not seen_grid[nr, nc]:
+                    gain += 1
+    return gain
+
+
 class GreedyStrategy(ExplorationStrategy):
     """Esplorazione orientata al guadagno informativo con bias warehouse."""
 
     def __init__(self) -> None:
         super().__init__()
+        self._current_targets: dict[int, Tuple[int, int]] = {}
 
     def next_move(self, agent: 'Agent', env: 'Environment', pathfinder: 'Pathfinder', occupied: Set[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
         # 1) Regole universali: se trasporto consegno, se vedo un pacco vado al pacco.
@@ -23,15 +41,30 @@ class GreedyStrategy(ExplorationStrategy):
 
         # 2) Target di esplorazione: celle di copertura (unseen/stale/patrol).
         # nearest_wh e' usato come tie-break per favorire zone utili alla logistica.
-        nearest_wh = self._nearest_known_warehouse(agent)
+        nearest_wh = self._nearest_known_warehouse(agent, env)
         targets = self._coverage_targets(agent, env)
 
         if targets:
-            # Score greedy (minimizzazione):
-            # distanza agente->target
-            # + distanza target->warehouse noto
-            # - information gain locale (premia target che scoprono piu' celle)
-            best = min(targets, key=lambda p: (abs(p[0] - agent.row) + abs(p[1] - agent.col) + (abs(p[0] - nearest_wh[0]) + abs(p[1] - nearest_wh[1]) if nearest_wh else 0) - self._information_gain(p, agent)))
+            # Pre-filtra i 20 target più vicini per risparmiare tempo (O(N) -> O(1))
+            best_targets = sorted(targets, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))[:20]
+
+            curr_target = self._current_targets.get(agent.id)
+
+            def score_target(p: Tuple[int, int]) -> float:
+                base_score = (
+                    abs(p[0] - agent.row) + abs(p[1] - agent.col) 
+                    + (abs(p[0] - nearest_wh[0]) + abs(p[1] - nearest_wh[1]) if nearest_wh else 0) 
+                    - self._information_gain(p, agent)
+                )
+                # Isteresi (Target Persistence): forte bonus al target già scelto
+                # per evitare che oscillazioni di punteggio +/- 1 causino loop di movimento
+                if p == curr_target:
+                    return base_score - 20.0
+                return base_score + ((p[0] * 73 + p[1] * 199 + agent.random_offset) % 100000) * 0.00001
+
+            best = min(best_targets, key=score_target)
+            self._current_targets[agent.id] = best
+
             step = pathfinder.next_step(agent.pos, best, occupied - {agent.pos})
             if step:
                 return step
@@ -50,20 +83,18 @@ class GreedyStrategy(ExplorationStrategy):
         free = [n for n in neighbors if n not in occupied]
         return random.choice(free) if free else (random.choice(neighbors) if neighbors else None)
 
-    def _nearest_known_warehouse(self, agent: 'Agent') -> Optional[Tuple[int, int]]:
-        """Trova la cella di warehouse/entrata/uscita piu' vicina nella mappa locale."""
-        nearest = None
-        best_dist = float('inf')
-        for (r, c), cell_type in agent.local_map.items():
-            if cell_type in (CellType.ENTRANCE, CellType.EXIT, CellType.WAREHOUSE):
-                dist = abs(r - agent.row) + abs(c - agent.col)
-                if dist < best_dist:
-                    best_dist = dist
-                    nearest = (r, c)
-        return nearest
+    def _nearest_known_warehouse(self, agent: 'Agent', env: 'Environment') -> Optional[Tuple[int, int]]:
+        """Usa i magazzini noti dall'ambiente per il tie-break, molto più veloce."""
+        entrances = [wh.entrance for wh in env.warehouses]
+        if not entrances:
+            return None
+        return min(entrances, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))
 
     def _information_gain(self, target: Tuple[int, int], agent: 'Agent') -> int:
         """Conta quante celle non viste ricadono nel raggio visivo se andassi su target."""
+        if hasattr(agent, "seen_grid"):
+            return compute_info_gain_numba(target[0], target[1], agent.visibility_radius, agent.seen_grid)
+        
         radius = agent.visibility_radius
         tr, tc = target
         gain = 0

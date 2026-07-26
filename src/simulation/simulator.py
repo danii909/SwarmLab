@@ -83,6 +83,8 @@ class Simulator:
 
         self.env = env
         self.agents: List[Agent] = agents or _create_default_agents()
+        for agent in self.agents:
+            agent.random_offset = random.randint(0, 1000000)
         self.max_ticks = max_ticks
         self.verbose = verbose
         self.log_every = log_every
@@ -119,6 +121,18 @@ class Simulator:
                 self._tick += 1
                 self.env.advance_tick()
 
+                # 0. Spawn sequenziale agenti (Fase 0)
+                # Spawna il prossimo agente in (0, 0) se la cella è libera
+                spawn_pos = (0, 0)
+                is_spawn_clear = not any(a.is_active and a.pos == spawn_pos for a in self.agents)
+                if is_spawn_clear:
+                    for agent in self.agents:
+                        if agent.state == AgentState.UNSPAWNED:
+                            agent.state = AgentState.EXPLORING
+                            agent.row, agent.col = spawn_pos
+                            agent._just_spawned = True
+                            break
+
                 # 1. Percezione
                 visible_by_agent: Dict[int, Set[Tuple[int, int]]] = {}
                 for agent in self.agents:
@@ -141,15 +155,30 @@ class Simulator:
 
                 # 3. Pianificazione mosse (Fase 1: Dichiarazione)
                 for agent in self.agents:
-                    agent.declare_intent(self.env, self.pathfinder)
+                    if getattr(agent, "_just_spawned", False):
+                        agent.intended_move = None
+                    else:
+                        agent.declare_intent(self.env, self.pathfinder)
 
                 # Raccogli statistiche richieste di movimento
                 move_requests = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
 
                 # 4. Validazione mosse (Fase 2: Negoziazione Sola-Lettura)
+                # Limite di 2 passate con ordine casuale per evitare
+                # cascate di annullamento che paralizzano lo sciame
                 agents_dict = {a.id: a for a in self.agents}
-                for agent in self.agents:
-                    agent.validate_intent(agents_dict)
+                for _round in range(2):
+                    changed = False
+                    active_agents = [a for a in self.agents
+                                     if a.is_active and a.intended_move is not None]
+                    random.shuffle(active_agents)
+                    for agent in active_agents:
+                        prev = agent.intended_move
+                        agent.validate_intent(agents_dict)
+                        if agent.intended_move is None and prev is not None:
+                            changed = True
+                    if not changed:
+                        break
 
                 # Raccogli statistiche esecuzioni e conflitti
                 moves_executed = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
@@ -222,6 +251,11 @@ class Simulator:
                     break
                 # batteria esaurita: la simulazione continua fino a max_ticks
 
+                # Rimuovi il flag di spawn
+                for agent in self.agents:
+                    if getattr(agent, "_just_spawned", False):
+                        agent._just_spawned = False
+
         finally:
             self.metrics.finalize(self.agents)
             if self.verbose:
@@ -245,6 +279,17 @@ class Simulator:
                 self._tick += 1
                 self.env.advance_tick()
 
+                # 0. Spawn sequenziale agenti (Fase 0)
+                spawn_pos = (0, 0)
+                is_spawn_clear = not any(a.is_active and a.pos == spawn_pos for a in self.agents)
+                if is_spawn_clear:
+                    for agent in self.agents:
+                        if agent.state == AgentState.UNSPAWNED:
+                            agent.state = AgentState.EXPLORING
+                            agent.row, agent.col = spawn_pos
+                            agent._just_spawned = True
+                            break
+
                 # 1. Percezione
                 visible_by_agent: Dict[int, Set[Tuple[int, int]]] = {}
                 for agent in self.agents:
@@ -267,15 +312,28 @@ class Simulator:
 
                 # 3. Pianificazione mosse (Fase 1: Dichiarazione)
                 for agent in self.agents:
-                    agent.declare_intent(self.env, self.pathfinder)
+                    if getattr(agent, "_just_spawned", False):
+                        agent.intended_move = None
+                    else:
+                        agent.declare_intent(self.env, self.pathfinder)
 
                 # Raccogli statistiche
                 move_requests = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
 
                 # 4. Validazione mosse (Fase 2: Negoziazione Sola-Lettura)
                 agents_dict = {a.id: a for a in self.agents}
-                for agent in self.agents:
-                    agent.validate_intent(agents_dict)
+                for _round in range(2):
+                    changed = False
+                    active_agents = [a for a in self.agents
+                                     if a.is_active and a.intended_move is not None]
+                    random.shuffle(active_agents)
+                    for agent in active_agents:
+                        prev = agent.intended_move
+                        agent.validate_intent(agents_dict)
+                        if agent.intended_move is None and prev is not None:
+                            changed = True
+                    if not changed:
+                        break
 
                 moves_executed = sum(1 for a in self.agents if a.is_active and a.intended_move is not None)
                 conflicts = move_requests - moves_executed
@@ -321,6 +379,11 @@ class Simulator:
                     conflicts=move_stats["conflicts"],
                     log=log_this_tick,
                 )
+
+                # Rimuovi il flag di spawn
+                for agent in self.agents:
+                    if getattr(agent, "_just_spawned", False):
+                        agent._just_spawned = False
 
                 # 7. Cedi il controllo all'UI
                 yield self._tick, self.agents, self.env

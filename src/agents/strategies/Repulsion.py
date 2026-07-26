@@ -1,4 +1,4 @@
-﻿from src.agents.strategies.base import ExplorationStrategy
+from src.agents.strategies.base import ExplorationStrategy
 from src.environment.grid import CellType
 import random
 from typing import List, Optional, Set, Tuple, TYPE_CHECKING
@@ -26,7 +26,17 @@ class RepulsionStrategy(ExplorationStrategy):
             free = [n for n in neighbors if n not in occupied]
             return random.choice(free) if free else (random.choice(neighbors) if neighbors else None)
 
-        best = max(targets, key=lambda p: self._score(p, agent, known_positions))
+        def repulsion_penalty(p: Tuple[int, int]) -> float:
+            if not known_positions:
+                return 0.0
+            return -sum(abs(p[0] - k[0]) + abs(p[1] - k[1]) for k in known_positions) / len(known_positions)
+
+        best_targets = sorted(targets, key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col))[:20]
+
+        best = min(
+            best_targets,
+            key=lambda p: abs(p[0] - agent.row) + abs(p[1] - agent.col) + repulsion_penalty(p) + ((p[0] * 73 + p[1] * 199 + getattr(agent, 'random_offset', 0)) % 100000) * 0.00001,
+        )
         return pathfinder.next_step(agent.pos, best, occupied - {agent.pos})
 
     def _score(self, frontier: Tuple[int, int], agent: 'Agent', known_positions: List[Tuple[int, int]]) -> float:

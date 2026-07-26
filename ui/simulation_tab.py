@@ -62,7 +62,7 @@ def _render_agent_config_panel():
 
     with st.expander("Parametri generali", expanded=False):
         num_agents = st.slider("N. agenti", min_value=1, max_value=10, value=5, key="num_agents_val")
-        max_ticks = st.slider("Tick massimi", min_value=100, max_value=750, value=500, step=50)
+        max_ticks = st.slider("Tick massimi", min_value=100, max_value=10000, value=5000, step=50)
         update_every = st.slider("Aggiorna ogni N tick", min_value=1, max_value=20, value=1)
         frame_delay = st.slider(
             "Delay tra frame (secondi)",
@@ -112,8 +112,8 @@ def _render_agent_config_panel():
                 key=f"strat_{agent_id}",
             )
             chosen_sid = strategy_ids[strategy_name_options.index(chosen_name)]
-            radius = st.slider(" Raggio Visione", min_value=1, max_value=3, value=default_r, key=f"radius_{agent_id}")
-            comm_r = st.slider(" Raggio Comunicazione", min_value=1, max_value=2, value=2, key=f"comm_{agent_id}")
+            radius = st.slider(" Raggio Visione", min_value=1, max_value=10, value=default_r, key=f"radius_{agent_id}")
+            comm_r = st.slider(" Raggio Comunicazione", min_value=1, max_value=10, value=2, key=f"comm_{agent_id}")
 
         agent_configs.append({
             "agent_id": agent_id,
@@ -125,7 +125,7 @@ def _render_agent_config_panel():
     return run_clicked, agent_configs, max_ticks, update_every, frame_delay, agent_icon_upload, package_icon_upload, viz_mode
 
 
-def _render_preview(instance_path, agent_configs, max_ticks, frame_ph, tick_ph, stats_ph, prog_ph, battery_ph, agent_icon_upload, package_icon_upload, viz_mode):
+def _render_preview(instance_path, agent_configs, max_ticks, frame_ph, tick_ph, stats_ph, energy_ph, prog_ph, battery_ph, agent_icon_upload, package_icon_upload, viz_mode):
     preview_agents = []
     total_objects_preview = "?"
 
@@ -134,6 +134,9 @@ def _render_preview(instance_path, agent_configs, max_ticks, frame_ph, tick_ph, 
             from src.environment.environment import Environment
             env_preview = Environment.from_json(instance_path)
             preview_agents = build_agents(agent_configs, len(agent_configs))
+            for a in preview_agents:
+                a.INITIAL_BATTERY = 5000
+                a.battery = 5000
             total_objects_preview = str(env_preview.total_objects)
 
             if viz_mode == "Matplotlib":
@@ -167,6 +170,7 @@ def _render_preview(instance_path, agent_configs, max_ticks, frame_ph, tick_ph, 
 
     tick_ph.markdown(render_status_card_html("Tick", "0", "#4C72B0"), unsafe_allow_html=True)
     stats_ph.markdown(render_status_card_html("Consegnati", f"0 / {total_objects_preview}", "#55A868"), unsafe_allow_html=True)
+    energy_ph.markdown(render_status_card_html("Energia Spesa", "0.0", "#C44E52"), unsafe_allow_html=True)
     prog_ph.progress(0.0, text=f"Tick 0/{max_ticks}")
 
     if preview_agents:
@@ -175,7 +179,7 @@ def _render_preview(instance_path, agent_configs, max_ticks, frame_ph, tick_ph, 
         battery_ph.info("Configura gli agenti e premi Avvia.")
 
 
-def _run_simulation(instance_path, seed, agent_configs, max_ticks, update_every, frame_delay, frame_ph, tick_ph, stats_ph, prog_ph, battery_ph, agent_icon_upload, package_icon_upload, viz_mode):
+def _run_simulation(instance_path, seed, agent_configs, max_ticks, update_every, frame_delay, frame_ph, tick_ph, stats_ph, energy_ph, prog_ph, battery_ph, agent_icon_upload, package_icon_upload, viz_mode):
     if not os.path.isfile(instance_path):
         st.error(f"File istanza non trovato: `{instance_path}`")
         st.stop()
@@ -185,6 +189,9 @@ def _run_simulation(instance_path, seed, agent_configs, max_ticks, update_every,
 
     env_obj = Environment.from_json(instance_path)
     built_agents = build_agents(agent_configs, len(agent_configs))
+    for a in built_agents:
+        a.INITIAL_BATTERY = 5000
+        a.battery = 5000
     sim = Simulator(
         env=env_obj,
         agents=built_agents,
@@ -225,6 +232,8 @@ def _run_simulation(instance_path, seed, agent_configs, max_ticks, update_every,
                     render_status_card_html("Consegnati", f"{cur_env.delivered} / {cur_env.total_objects}", "#55A868"),
                     unsafe_allow_html=True,
                 )
+                tot_energy = sum(5000 - a.battery for a in cur_agents)
+                energy_ph.markdown(render_status_card_html("Energia Spesa", f"{tot_energy:.1f}", "#C44E52"), unsafe_allow_html=True)
                 battery_ph.markdown(render_battery_html(cur_agents, agent_configs), unsafe_allow_html=True)
             else:
                 # Visualizzazione con Pygame (default)
@@ -244,6 +253,8 @@ def _run_simulation(instance_path, seed, agent_configs, max_ticks, update_every,
                     render_status_card_html("Consegnati", f"{cur_env.delivered} / {cur_env.total_objects}", "#55A868"),
                     unsafe_allow_html=True,
                 )
+                tot_energy = sum(5000 - a.battery for a in cur_agents)
+                energy_ph.markdown(render_status_card_html("Energia Spesa", f"{tot_energy:.1f}", "#C44E52"), unsafe_allow_html=True)
                 battery_ph.markdown(render_battery_html(cur_agents, agent_configs), unsafe_allow_html=True)
             # COMPENSAZIONE DEL DELAY (Vedi punto 2)
             render_duration = time.perf_counter() - t_frame_start
@@ -382,6 +393,7 @@ def render_simulation_tab(instance_path: str, seed: int):
             tick_ph = st.empty()
         with top_right:
             stats_ph = st.empty()
+        energy_ph = st.empty()
         prog_ph = st.empty()
         battery_ph = st.empty()
 
@@ -393,6 +405,7 @@ def render_simulation_tab(instance_path: str, seed: int):
             frame_ph,
             tick_ph,
             stats_ph,
+            energy_ph,
             prog_ph,
             battery_ph,
             agent_icon_upload,
@@ -410,6 +423,7 @@ def render_simulation_tab(instance_path: str, seed: int):
             frame_ph,
             tick_ph,
             stats_ph,
+            energy_ph,
             prog_ph,
             battery_ph,
             agent_icon_upload,

@@ -14,6 +14,7 @@ Ogni agente ha:
 from __future__ import annotations
 
 from enum import Enum, auto
+import random
 import time
 from typing import Dict, Optional, Set, Tuple, TYPE_CHECKING
 
@@ -27,12 +28,14 @@ if TYPE_CHECKING:
 
 
 class AgentState(Enum):
+    UNSPAWNED = auto()              # non ancora apparso in mappa
     EXPLORING = auto()              # nessun oggetto noto / in esplorazione
     MOVING_TO_OBJECT = auto()       # si sposta verso un oggetto noto
     CARRYING = auto()               # ha un oggetto, si dirige all'ingresso magazzino
     DELIVERING = auto()             # dentro il magazzino, cerca cella interna
     EXITING_WAREHOUSE = auto()      # ha consegnato, si dirige all'uscita
     DEPLETED = auto()               # batteria esaurita
+    SLEEPING = auto()               # ibernato per risparmio energetico
 
 
 class Agent:
@@ -59,7 +62,7 @@ class Agent:
         self.row: int = 0
         self.col: int = 0
         self.battery: int = self.INITIAL_BATTERY
-        self.state: AgentState = AgentState.EXPLORING
+        self.state: AgentState = AgentState.UNSPAWNED
         self.carrying_object: bool = False
 
         # Mappa locale: (row, col) → CellType
@@ -77,7 +80,11 @@ class Agent:
         # Pacco visto mentre era occupato: usato dal renderer per mostrare
         # il fumetto "Ora torno a prenderlo" finche' non viene raccolto.
         self.deferred_pickup_target: Optional[Tuple[int, int]] = None
+        
+        self.waiting_ticks: int = 0
+        self.ticks_without_objects: int = 0
         self.deferred_pickup_message_deadline: Optional[float] = None
+        self.random_offset: int = 0
 
         # Posizioni note di altri agenti: id → (posizione, tick_osservazione)
         # Aggiornato per visibilità diretta e per comunicazione transitiva.
@@ -114,7 +121,7 @@ class Agent:
 
     @property
     def is_active(self) -> bool:
-        return self.state != AgentState.DEPLETED
+        return self.state != AgentState.DEPLETED and self.state != AgentState.UNSPAWNED
 
     @property
     def has_deferred_pickup_message(self) -> bool:
@@ -139,11 +146,19 @@ class Agent:
             env.grid, self.row, self.col, self.visibility_radius
         )
 
+        # Inizializza la griglia Numba-compatibile la prima volta (Punto 3)
+        if not hasattr(self, "seen_grid"):
+            import numpy as np
+            self.seen_grid = np.zeros((env.grid.size, env.grid.size), dtype=np.bool_)
+            for r, c in self.seen_cells:
+                self.seen_grid[r, c] = True
+
         # Aggiorna mappa locale
         for (r, c) in visible:
             self.local_map[(r, c)] = env.grid.cell(r, c)
             # Traccia celle osservate e tick di osservazione
             self.seen_cells.add((r, c))
+            self.seen_grid[r, c] = True
             self.cell_last_seen[(r, c)] = env.tick
 
         # Rileva oggetti nel campo visivo
@@ -177,6 +192,21 @@ class Agent:
                 self.deferred_pickup_target = None
                 self.deferred_pickup_message_deadline = None
 
+        # Logica di Ibernazione (SLEEPING)
+        if len(self.known_objects) == 0:
+            self.ticks_without_objects += 1
+            
+            # Calcola la copertura della mappa
+            empty_cells_count = len(env.grid.empty_cells())
+            coverage = len(self.seen_cells) / max(1, empty_cells_count)
+            
+            if self.ticks_without_objects >= 30 and coverage > 0.90 and self.state == AgentState.EXPLORING:
+                self.state = AgentState.SLEEPING
+        else:
+            self.ticks_without_objects = 0
+            if self.state == AgentState.SLEEPING:
+                self.state = AgentState.EXPLORING
+
         return visible
 
     # ------------------------------------------------------------------
@@ -189,6 +219,7 @@ class Agent:
             return
         self.row = row
         self.col = col
+        self.waiting_ticks = 0
         self.battery -= 1
         self.steps_taken += 1
         if self.battery <= 0:
@@ -285,6 +316,10 @@ class Agent:
             self.intended_move = None
             return
 
+        if self.state == AgentState.SLEEPING:
+            self.intended_move = None
+            return
+
         # Fase interna al magazzino: gestita direttamente
         if self.state == AgentState.DELIVERING:
             target = env.nearest_warehouse_interior(self.row, self.col)
@@ -312,7 +347,37 @@ class Agent:
 
         # Esplorazione: evita porte (entrance/exit) come transito
         door_cells = {wh.entrance for wh in env.warehouses} | {wh.exit for wh in env.warehouses}
+
+        # Anti-stall: se l'agente è bloccato da troppi tick consecutivi,
+        # tenta un passo casuale per rompere simmetrie e deadlock locali.
+        # Decisione locale dell'agente, non richiede conoscenza globale.
+        if self.waiting_ticks >= 3:
+            neighbors = env.grid.walkable_neighbors(self.row, self.col)
+            known_pos = {pos for pos, _tick in self.known_agents.values()}
+            free = [n for n in neighbors if n not in door_cells and n not in known_pos]
+            if not free:
+                free = [n for n in neighbors if n not in door_cells]
+            if free:
+                random.shuffle(free)
+                self.intended_move = free[0]
+                self.waiting_ticks = 0
+                return
+
         self.intended_move = self.strategy.next_move(self, env, pathfinder, door_cells)
+
+    def _priority(self) -> float:
+        # Priorità base
+        base = self.objects_delivered * 1000 - self.id
+        
+        # Aggiungi waiting_ticks per evitare starvation
+        base += self.waiting_ticks * 10
+        
+        # Un agente coinvolto in uno swap ottiene altissima priorità
+        # per evitare che venga interrotto da agenti in movimento normale.
+        # Rileviamo se siamo in uno swap (destinazione = posizione di un altro, e lui punta a noi)
+        # Nota: per farlo in modo pulito dobbiamo guardare lo stato globale, ma 
+        # possiamo semplificare: se c'è swap, non cadiamo nei conflitti target vuoto
+        return base
 
     def validate_intent(self, known_agents: Dict[int, "Agent"]) -> None:
         """
@@ -336,6 +401,7 @@ class Agent:
             # 1. Ostacolo Stazionario: L'altro agente è fermo sulla mia destinazione
             if other.pos == dest and other.intended_move is None:
                 self.intended_move = None
+                self.waiting_ticks += 1
                 return
 
             # 2. Lo Swap (Consentito): Se io vado verso di lui, e lui viene verso di me
@@ -344,13 +410,27 @@ class Agent:
 
             # 3. Conflitto su Target Vuoto: Entrambi puntiamo alla stessa cella
             if other.intended_move == dest:
-                # Priorità: 1) chi trasporta un pacco, 2) ID minore
-                self_priority = (1 if self.carrying_object else 0, -self.id)
-                other_priority = (1 if other.carrying_object else 0, -other.id)
+                # Controlla se self sta effettuando uno swap con chi occupa dest
+                self_is_swapping = False
+                other_is_swapping = False
+                
+                # Chi occupa attualmente la cella dest?
+                for a in known_agents.values():
+                    if a.pos == dest:
+                        if a.intended_move == self.pos:
+                            self_is_swapping = True
+                        if a.intended_move == other.pos:
+                            other_is_swapping = True
+                        break
+
+                # Priorità: 1) Swap, 2) chi trasporta un pacco, 3) ID minore
+                self_priority = (1 if self_is_swapping else 0, 1 if self.carrying_object else 0, self._priority())
+                other_priority = (1 if other_is_swapping else 0, 1 if other.carrying_object else 0, other._priority())
 
                 # Se l'altro ha priorità strettamente maggiore, IO cedo il passo
                 if other_priority > self_priority:
                     self.intended_move = None
+                    self.waiting_ticks += 1
                     return
 
     # ------------------------------------------------------------------
